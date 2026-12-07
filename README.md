@@ -506,5 +506,14 @@ publisher, and ROS integration tests. Build, launch, camera serial details and
 coordinate conventions are documented in the [package guide](ros/droid_slam/README.md).
 Existing standalone commands remain available.
 
+## Offline ROS bag RGB-D reconstruction
+
+`tools/reconstruct_rosbag.py` prepares recorded RGB/depth PNG streams from ROS 2
+MCAP, builds a new metric map using the existing DROID RGB-D core, and exports
+the compatible `.pth`, colored `.ply`, camera trajectory and validation report.
+See [the reconstruction guide](docs/rosbag_reconstruction.md) for calibration,
+supported inputs, short checks and the `easy_run` example. This mapping workflow
+is separate from localization in an already saved map.
+
 ## Acknowledgements
 Data from [TartanAir](https://theairlab.org/tartanair-dataset/) was used to train our model. We additionally use evaluation tools from [evo](https://github.com/MichaelGrupp/evo) and [tartanair_tools](https://github.com/castacks/tartanair_tools).
