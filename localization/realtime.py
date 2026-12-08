@@ -23,6 +23,29 @@ class LiveConfig:
     catchup_budget_ms: float = 25.
 
 
+@dataclass(frozen=True)
+class SpatialSearchConfig:
+    """Optional bounded metric search, starting near the first mapped camera.
+
+    This is a position prior, not an orientation or a supplied measurement.
+    """
+    initial_radius: float = .5
+    tracking_radius: float = .8
+    max_references: int = 24
+    initial_timeout: float = 5.
+    max_speed: float = .5
+    global_min_inliers: int = 40
+
+    def __post_init__(self):
+        if (not np.isfinite(self.initial_radius) or self.initial_radius <= 0
+                or not np.isfinite(self.tracking_radius) or self.tracking_radius <= 0
+                or not np.isfinite(self.initial_timeout) or self.initial_timeout <= 0
+                or not np.isfinite(self.max_speed) or self.max_speed <= 0
+                or not isinstance(self.global_min_inliers, int) or self.global_min_inliers < 6
+                or not isinstance(self.max_references, int) or self.max_references < 1):
+            raise ValueError("Spatial search radii and reference limit must be positive")
+
+
 @dataclass
 class TrackingFrame:
     frame_id: int
@@ -34,7 +57,7 @@ class TrackingFrame:
 class LiveTracker(MapTracker):
     """Reuse the tested LK/PnP path; offline MapTracker.process is unchanged."""
 
-    def __init__(self, matcher, pose_config, config=LiveConfig(), clock=time.monotonic):
+    def __init__(self, matcher, pose_config, config=LiveConfig(), clock=time.monotonic, search=None):
         super().__init__(None, pose_config, TrackerConfig())
         self.matcher, self.live_config, self.clock = matcher, config, clock
         self.history = deque(maxlen=config.history_frames)
@@ -47,8 +70,19 @@ class LiveTracker(MapTracker):
         self.verified_at = None
         self.force_global = True
         self.available_ids = set(matcher.info["reference_ids"])
+        self.search = search
+        self.initial_center = (None if search is None else
+                               np.asarray(matcher.info["first_center"], dtype=np.float64).reshape(3))
+        if self.initial_center is not None and not np.isfinite(self.initial_center).all():
+            raise ValueError("Invalid initial map camera position")
+        self.initial_started = None
+        # Loss invalidates pose publication, not the last supported position.
+        # The feasible search region expands with elapsed capture time.
+        self.trusted_center = None
+        self.trusted_received = None
         self.stats = {name: 0 for name in ("matching_results", "accepted_matches", "expired_results",
-                                         "catchup_failures", "conflicts", "resets")}
+                                         "catchup_failures", "conflicts", "resets",
+                                         "motion_rejections", "support_rejections")}
         self.match_times = deque(maxlen=10000)
 
     def invalidate(self, state="STALE"):
@@ -64,6 +98,8 @@ class LiveTracker(MapTracker):
 
     def _propagate(self, result):
         request = result.request
+        method = ("map_global" if request.global_search or
+                  (request.reference_ids is None and request.center is None) else "map_local")
         anchor = next((i for i, f in enumerate(self.history) if f.frame_id == request.frame_id), None)
         if request.generation != self.generation or anchor is None:
             self.stats["expired_results"] += 1
@@ -73,6 +109,24 @@ class LiveTracker(MapTracker):
             self.stats["expired_results"] += 1
             return None
         pose = result.pose
+        if request.min_inliers is not None and len(pose.uv) < request.min_inliers:
+            self.stats["support_rejections"] += 1
+            return None
+        if request.center is not None and not self._inside_motion(pose, request.center, request.radius):
+            self.stats["motion_rejections"] += 1
+            return None
+        def validated(current_pose):
+            if self.search is not None:
+                elapsed = frames[-1].received - frames[0].received
+                if (request.center is not None and not self._inside_motion(
+                        current_pose, request.center, request.radius + self.search.max_speed * elapsed)):
+                    self.stats["motion_rejections"] += 1
+                    return None
+                if not self._current_motion_allowed(current_pose, frames[-1].received):
+                    self.stats["motion_rejections"] += 1
+                    return None
+            return current_pose
+
         replay = MapTracker(None, self.pose_config, self.config)
         started = self.clock()
         if len(frames) > 1:
@@ -83,9 +137,9 @@ class LiveTracker(MapTracker):
             replay.previous_pose = pose
             direct = replay._flow(frames[-1].gray, frames[-1].K)
             if direct is not None:
-                direct.method = "map_global" if request.reference_ids is None else "map_local"
+                direct.method = method
                 if (self.clock() - started) * 1000 <= self.live_config.catchup_budget_ms:
-                    return direct
+                    return validated(direct)
                 self.stats["catchup_failures"] += 1
                 return None
         for previous, current in zip(frames, frames[1:]):
@@ -98,8 +152,27 @@ class LiveTracker(MapTracker):
             if pose is None or (self.clock() - started) * 1000 > self.live_config.catchup_budget_ms:
                 self.stats["catchup_failures"] += 1
                 return None
-        pose.method = "map_global" if request.reference_ids is None else "map_local"
-        return pose
+        pose.method = method
+        return validated(pose)
+
+    @staticmethod
+    def _inside_motion(pose, center, radius):
+        return np.linalg.norm(pose.center - center) <= radius
+
+    def _search_region(self, received):
+        if self.trusted_center is not None:
+            elapsed = max(0., received - self.trusted_received)
+            return (self.trusted_center.copy(),
+                    self.search.tracking_radius + self.search.max_speed * elapsed)
+        elapsed = max(0., received - self.initial_started)
+        return (self.initial_center.copy(),
+                self.search.initial_radius + self.search.max_speed * elapsed)
+
+    def _current_motion_allowed(self, pose, received):
+        if self.search is None:
+            return True
+        center, radius = self._search_region(received)
+        return self._inside_motion(pose, center, radius)
 
     def process_frame(self, frame_id, gray, K, received):
         config = self.live_config
@@ -114,8 +187,13 @@ class LiveTracker(MapTracker):
         if (self.last_received is not None and received - self.last_received > config.max_tracking_gap):
             self.invalidate("LOST")
         self.last_received = received
+        if self.initial_started is None:
+            self.initial_started = received
         was_lost = self.previous_pose is None
         pose = self._flow(gray, K)
+        if pose is not None and not self._current_motion_allowed(pose, received):
+            self.stats["motion_rejections"] += 1
+            pose = None
         self.history.append(TrackingFrame(frame_id, received, gray, K))
         while self.history and received - self.history[0].received > config.history_seconds:
             self.history.popleft()
@@ -163,15 +241,27 @@ class LiveTracker(MapTracker):
             self.state = "TRACKING"
             status = "relocalized" if was_lost and self.ever_localized else "localized"
             self.ever_localized = True
+            if self.search is not None:
+                self.trusted_center = pose.center.copy()
+                self.trusted_received = received
         self.previous_gray, self.previous_K, self.previous_pose = gray, K, pose
         now = self.clock()
         global_due = pose is None or self.force_global or now - self.last_global >= config.global_seconds
         if not self.matcher.busy and (global_due or now - self.last_request >= config.refresh_seconds):
-            ids = None
+            ids, center, radius, limit, min_inliers = None, None, None, None, None
+            known_start = (self.search is not None and not self.ever_localized
+                           and received - self.initial_started < self.search.initial_timeout)
+            if self.search is not None:
+                limit = self.search.max_references
+                center, radius = self._search_region(received)
+                if global_due and not known_start:
+                    min_inliers = self.search.global_min_inliers
             if not global_due:
                 ids = sorted({j for i in np.unique(pose.reference_ids)
                               for j in range(int(i) - 3, int(i) + 4)} & self.available_ids)
-            if self.matcher.submit(MatchRequest(frame_id, self.generation, gray, K, ids)):
+            if self.matcher.submit(MatchRequest(frame_id, self.generation, gray, K, ids,
+                                                center, radius, limit, min_inliers,
+                                                global_search=global_due and not known_start)):
                 self.last_request = now
                 if global_due:
                     self.last_global = now

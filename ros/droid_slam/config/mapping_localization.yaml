@@ -1,0 +1,40 @@
+/**:
+  ros__parameters:
+    map_path: ''
+    image_topic: /camera/color/image_raw/png
+    camera_info_topic: /camera/color/camera_info
+    image_transport: compressed
+    qos_reliability: reliable
+    use_sim_time: true
+    check_header_age: true
+    input_rectified: false
+    known_start: true
+    start_radius: 0.5
+    tracking_radius: 0.8
+    max_reference_candidates: 16
+    # Recovery region expands from the last observed position. No teleporting
+    # to another repeated facade after a short tracking outage.
+    max_speed: 0.5
+    global_min_inliers: 40
+    scale_to_meters: 1.0
+    map_frame: droid_map
+    camera_frame: droid_camera_optical_frame
+    publish_tf: true
+    show_gui: true
+    show_preview: true
+    map_view: true
+    pixels: 196608
+    features: 1800
+    # More stable landmarks on low-contrast road/floor patches than SIFT's .04 default.
+    contrast_threshold: 0.02
+    min_inliers: 20
+    threads: 2
+    matcher_threads: 2
+    max_frame_age: 0.3
+    max_tracking_gap: 0.4
+    history_seconds: 2.0
+    history_frames: 60
+    catchup_budget_ms: 40.0
+    refresh_seconds: 0.4
+    global_seconds: 3.0
+    verification_seconds: 5.0

@@ -12,6 +12,7 @@
     save_calibration_path: ''
     show_gui: true
     show_preview: true
+    map_view: false
     screenshot_path: ''
     output_dir: ''
     overwrite: false
@@ -22,6 +23,7 @@
     use_sim_time: false
     pixels: 196608
     features: 1800
+    contrast_threshold: 0.04
     min_inliers: 20
     threads: 2
     matcher_threads: 2
@@ -41,3 +43,11 @@
     publish_tf: false
     max_frames: 0
     duration: 0.0
+    # Optional known-position initialization and bounded spatial/appearance search.
+    # The first camera center is a search prior; every emitted pose needs PnP.
+    known_start: false
+    start_radius: 0.5
+    tracking_radius: 0.8
+    max_reference_candidates: 24
+    max_speed: 0.5
+    global_min_inliers: 40

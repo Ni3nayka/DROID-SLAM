@@ -341,3 +341,11 @@ export ROS_DOMAIN_ID=10
 ros2 launch droid_slam localization.launch.py \
   params_file:=/home/test/Documents/GitHub/DROID-SLAM/outputs/readiness_20261119/localization_d435_visual.yaml
 ```
+
+```bash
+source /home/test/droid-runtime/activate.sh
+python view_reconstruction.py outputs/easy_run/reconstruction.pth
+
+source /home/test/droid-runtime/activate.sh
+python view_reconstruction.py outputs/mapping/reconstruction1.pth
+```

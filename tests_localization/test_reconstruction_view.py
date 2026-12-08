@@ -3,6 +3,7 @@
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -10,6 +11,67 @@ import torch
 from localization.map import ReferenceMap
 from reconstruction_view import build_reconstruction, configure_rendering
 from view_localization import build_geometry
+
+
+class FusedReconstructionViewTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "map.pth"
+        from scipy.spatial.transform import Rotation
+        self.expected_poses = np.tile(np.eye(4), (2, 1, 1))
+        self.expected_poses[1, :3, :3] = Rotation.from_euler("xyz", [.3, -.4, .2]).as_matrix()
+        self.expected_poses[1, :3, 3] = [1., .2, -.5]
+        w2c = np.linalg.inv(self.expected_poses)
+        poses = np.column_stack((w2c[:, :3, 3], Rotation.from_matrix(w2c[:, :3, :3]).as_quat()))
+        self.blob = {
+            "fused_points": torch.tensor([[1., 2., 3.], [4., 5., 6.]], dtype=torch.float32),
+            "fused_colors": torch.tensor([[.1, .2, .3], [.9, .5, .6]], dtype=torch.float32),
+            "poses": torch.tensor(poses, dtype=torch.float32),
+            "fusion_metadata": {"voxel_size_m": .008, "integrated_indices": [0, 3]},
+        }
+
+    def build(self):
+        torch.save(self.blob, self.path)
+        with patch("torch.cuda.is_available", return_value=False):
+            return build_reconstruction(self.path)
+
+    def test_fused_payload_displayed_directly_on_cpu_at_corrected_poses(self):
+        cloud, poses = self.build()
+        np.testing.assert_array_equal(np.asarray(cloud.points), self.blob["fused_points"].numpy())
+        np.testing.assert_array_equal(np.asarray(cloud.colors), self.blob["fused_colors"].numpy())
+        np.testing.assert_allclose(poses, self.expected_poses, atol=1e-7)
+
+    def test_fused_metadata_optional(self):
+        del self.blob["fusion_metadata"]
+        self.assertEqual(len(self.build()[0].points), 2)
+
+    def test_rejects_missing_fused_colors(self):
+        del self.blob["fused_colors"]
+        with self.assertRaisesRegex(ValueError, "fused_colors"):
+            self.build()
+
+    def test_rejects_invalid_fused_geometry(self):
+        self.blob["fused_colors"][0, 0] = 1.2
+        with self.assertRaisesRegex(ValueError, "Invalid fused geometry"):
+            self.build()
+        self.blob["fused_colors"][0, 0] = .1
+        self.blob["fused_points"][0, 0] = float("nan")
+        with self.assertRaisesRegex(ValueError, "Invalid fused geometry"):
+            self.build()
+
+    def test_rejects_malformed_fusion_metadata(self):
+        self.blob["fusion_metadata"] = ["not a dictionary"]
+        with self.assertRaisesRegex(ValueError, "fusion_metadata"):
+            self.build()
+        self.blob["fusion_metadata"] = {"voxel_size_m": float("nan")}
+        with self.assertRaisesRegex(ValueError, "fusion_metadata"):
+            self.build()
+
+    def test_rejects_invalid_corrected_pose(self):
+        self.blob["poses"][1, 3:] = 0
+        with self.assertRaisesRegex(ValueError, "Invalid corrected poses"):
+            self.build()
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "Original reconstruction rendering requires CUDA")

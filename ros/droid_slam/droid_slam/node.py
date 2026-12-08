@@ -30,7 +30,7 @@ from localization.live_matcher import BackgroundMatcher
 from localization.live_source import LatestSlot
 from localization.live_view import LiveViewer
 from localization.live_output import LiveWriter
-from localization.realtime import LiveConfig, LiveTracker, pose_message
+from localization.realtime import LiveConfig, LiveTracker, SpatialSearchConfig, pose_message
 from localization.video import VideoSample
 from .calibration import from_camera_info, from_file, save_camera_info
 from .image_source import RosFrame, decode_image, frame_deadline, stamp_ns
@@ -39,11 +39,13 @@ from .image_source import RosFrame, decode_image, frame_deadline, stamp_ns
 DEFAULTS = dict(map_path='', calib_path='', calib_width=0, calib_height=0,
     image_topic='/camera/color/image_raw', camera_info_topic='/camera/color/camera_info',
     image_transport='raw', input_rectified=False, save_calibration_path='',
-    show_gui=True, show_preview=True, screenshot_path='', output_dir='', overwrite=False,
+    show_gui=True, show_preview=True, map_view=False, screenshot_path='', output_dir='', overwrite=False,
     qos_reliability='reliable', check_header_age=True, pixels=384 * 512,
-    features=1800, min_inliers=20, threads=2, matcher_threads=2,
+    features=1800, contrast_threshold=.04, min_inliers=20, threads=2, matcher_threads=2,
     cache_dir='', map_frame='droid_map', camera_frame='droid_camera_optical_frame',
-    scale_to_meters=0., publish_tf=False, max_frames=0, duration=0.)
+    scale_to_meters=0., publish_tf=False, max_frames=0, duration=0.,
+    known_start=False, start_radius=.5, tracking_radius=.8, max_reference_candidates=24,
+    max_speed=.5, global_min_inliers=40)
 DEFAULTS.update(asdict(LiveConfig()))
 
 
@@ -68,6 +70,16 @@ class LocalizationNode(Node):
                 raise ValueError(f'{name} must be finite and positive')
         if p['features'] < p['min_inliers'] or p['min_inliers'] < 6:
             raise ValueError('Require features >= min_inliers >= 6')
+        if not np.isfinite(p['contrast_threshold']) or p['contrast_threshold'] <= 0:
+            raise ValueError('contrast_threshold must be finite and positive')
+        if (not np.isfinite([p['start_radius'], p['tracking_radius'], p['max_reference_candidates'], p['max_speed'], p['global_min_inliers']]).all()
+                or min(p['start_radius'], p['tracking_radius'], p['max_reference_candidates'], p['max_speed']) <= 0
+                or int(p['max_reference_candidates']) != p['max_reference_candidates']):
+            raise ValueError('Require positive search radii and an integer max_reference_candidates')
+        if int(p['global_min_inliers']) != p['global_min_inliers'] or p['global_min_inliers'] < 6:
+            raise ValueError('global_min_inliers must be an integer >= 6')
+        if p['known_start'] and not p['min_inliers'] <= p['global_min_inliers'] <= p['features']:
+            raise ValueError('Known-start search requires min_inliers <= global_min_inliers <= features')
         for name in ('duration', 'max_frames', 'scale_to_meters'):
             if not np.isfinite(p[name]) or p[name] < 0:
                 raise ValueError(f'{name} must be nonnegative')
@@ -206,16 +218,21 @@ class LocalizationNode(Node):
             cv2.setNumThreads(p['threads'])
             cv2.setRNGSeed(42)
             config = LiveConfig(**{name: p[name] for name in LiveConfig.__dataclass_fields__})
-            matcher = BackgroundMatcher(Path(p['map_path']).expanduser(), FeatureConfig(max_features=p['features']),
+            search = SpatialSearchConfig(initial_radius=p['start_radius'],
+                tracking_radius=p['tracking_radius'], max_references=p['max_reference_candidates'],
+                max_speed=p['max_speed'], global_min_inliers=p['global_min_inliers']) if p['known_start'] else None
+            matcher = BackgroundMatcher(Path(p['map_path']).expanduser(), FeatureConfig(max_features=p['features'],
+                contrast_threshold=p['contrast_threshold']),
                 PoseConfig(min_inliers=p['min_inliers']), Path(p['cache_dir']).expanduser() if p['cache_dir'] else prepare() / '.cache/localization',
-                p['matcher_threads'])
+                p['matcher_threads'], prepare_retrieval=search is not None)
             info = matcher.start()
-            tracker = LiveTracker(matcher, PoseConfig(min_inliers=p['min_inliers']), config)
+            tracker = LiveTracker(matcher, PoseConfig(min_inliers=p['min_inliers']), config, search=search)
             if p['show_gui'] or p['show_preview']:
                 screenshot = Path(p['screenshot_path']).expanduser() if p['screenshot_path'] else None
                 if screenshot:
                     screenshot.parent.mkdir(parents=True, exist_ok=True)
-                viewer = LiveViewer(Path(p['map_path']).expanduser(), p['show_gui'], p['show_preview'], screenshot)
+                viewer = LiveViewer(Path(p['map_path']).expanduser(), p['show_gui'], p['show_preview'], screenshot,
+                                    map_view=p['map_view'])
                 viewer.start()
             metadata = {'mode': 'ros2', 'map': str(Path(p['map_path']).expanduser().resolve()),
                         'map_sha256': info['map_sha256'], 'input': p['image_topic'],
