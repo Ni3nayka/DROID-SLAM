@@ -1,0 +1,4 @@
+# Tests only; runtime export uses the existing RGB-D reconstruction environment.
+pytest>=8,<10
+# ROS launch parser is installed for system Python; tests also use the project venv.
+lark>=1.1,<2

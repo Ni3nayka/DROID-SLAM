@@ -350,7 +350,7 @@ python view_reconstruction.py outputs/easy_run/reconstruction.pth
 source /home/test/droid-runtime/activate.sh
 python view_reconstruction.py outputs/mapping/reconstruction1.pth
 
-# локализация 3д камера
+# локализация 2д камера
 cd /home/test/Documents/GitHub/DROID-SLAM
 source /home/test/droid-runtime/activate.sh
 source /opt/ros/jazzy/setup.bash
@@ -365,9 +365,5 @@ ros2 bag play log_bag_2026-12-07/easy_run --clock 100 \
 source /opt/ros/jazzy/setup.bash
 ros2 topic echo /droid_slam/pose
 
-# локализация 2д камера
-
-# портирование на лидар
-
-
+# преобразование 3д карты в 2д для amcl
 ```

@@ -1,0 +1,12 @@
+# Distances in meters. Cell size matches map_2026-08-14_city_mirea/map.yaml.
+resolution: 0.05
+min_obstacle_height: 0.05
+robot_height: 0.30
+min_free_views: 2
+depth_margin: 0.02
+depth_relative_margin: 0.01
+padding: 0.20
+max_depth: 8.0
+temporal_filter: true
+source_frame: droid_map
+target_frame: map
