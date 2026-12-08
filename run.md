@@ -343,9 +343,31 @@ ros2 launch droid_slam localization.launch.py \
 ```
 
 ```bash
+# реконструкции
 source /home/test/droid-runtime/activate.sh
 python view_reconstruction.py outputs/easy_run/reconstruction.pth
 
 source /home/test/droid-runtime/activate.sh
 python view_reconstruction.py outputs/mapping/reconstruction1.pth
+
+# локализация 3д камера
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+source /opt/ros/jazzy/setup.bash
+source ros/install/setup.bash
+ros2 launch droid_slam mapping_localization.launch.py
+
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /opt/ros/jazzy/setup.bash
+ros2 bag play log_bag_2026-12-07/easy_run --clock 100 \
+  --topics /camera/color/image_raw/png /camera/color/camera_info
+
+source /opt/ros/jazzy/setup.bash
+ros2 topic echo /droid_slam/pose
+
+# локализация 2д камера
+
+# портирование на лидар
+
+
 ```
