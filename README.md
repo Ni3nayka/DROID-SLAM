@@ -1,5 +1,200 @@
 # DROID-SLAM
 
+Локальная версия для экспериментов с монокулярной/RGB-D реконструкцией,
+локализацией по готовой карте и экспортом в Nav2. Оригинальные материалы
+DROID-SLAM и подробности прежних интерфейсов сохранены ниже.
+
+**История всех экспериментов, результаты и ограничения: [conext.md](conext.md).**
+Состояние локального рабочего места — 8 декабря 2026 года.
+
+**`run.md` — защищённый исторический журнал. Не редактировать его ни сейчас,
+ни в следующих задачах.** Актуальные инструкции обновляются здесь и в `docs/`.
+
+## Текущее состояние
+
+| Задача | Реализация / текущий результат | Документация |
+| --- | --- | --- |
+| Монокулярная карта из видео | `demo.py`, серии `my_map_01`–`my_map_07`, `my_map_kostya`; произвольный масштаб | [История](conext.md#3-карты-по-обычной-2d-камере) |
+| Метрическая RGB-D карта из MCAP | `tools/reconstruct_rosbag.py`, завершённые `outputs/easy_run` и `outputs/mapping` | [RGB-D](docs/rosbag_reconstruction.md) |
+| Мягкое уточнение и TSDF | `tools/refine_reconstruction.py`, `outputs/mapping/reconstruction1.pth` | [Уточнение](docs/rosbag_reconstruction.md#уточнение-готовой-карты-мягкая-модель-движения-и-tsdf) |
+| RGB-поза в готовой 3D-карте | `localize.py`, `live_localize.py`, ROS `mapping_localization.launch.py` | [ROS](ros/droid_slam/README.md) |
+| Экспорт 3D → 2D | `tools/export_map2d.py`, `outputs/mapping/map2d/map.yaml` | [Карта Nav2](docs/map2d_export.md) |
+| 2D-лидар → готовая 2D-карта | Локальный внешний сценарий Nav2 AMCL | [Лидарный эксперимент](conext.md#9-локализация-2d-лидаром-на-экспортированной-карте) |
+
+Большие `input/`, `data/`, `outputs/`, пользовательское окружение и внешний
+лидарный launch могут отсутствовать после клонирования: это данные данного ПК.
+
+## Окружение на этом ПК
+
+```bash
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+```
+
+`.venv` ссылается на настроенное `/home/test/droid-runtime/venv`. При обычном
+запуске не пересоздавайте его. Локальный runtime — PyTorch 2.8/CUDA 12.9,
+CUDA-компилятор 12.8. Для ROS активируйте runtime **до** source ROS/workspace:
+активация сбрасывает `PYTHONPATH`.
+
+Реконструкция требует CUDA; визуальная локализация работает на CPU. Старые
+PTH используют CUDA-фильтрацию при просмотре, `reconstruction1.pth` содержит
+готовое TSDF-облако для CPU. Графический просмотр требует OpenGL/display.
+
+## Просмотр и уточнение текущей 3D-карты
+
+```bash
+source /home/test/droid-runtime/activate.sh
+python view_reconstruction.py outputs/mapping/reconstruction1.pth
+```
+
+В карте 390 поз и 2,63 млн цветных точек. Высота/наклон ограничены **мягко**:
+все шесть степеней свободы сохранены, точки пола не расплющиваются. Исходная
+`outputs/mapping/reconstruction.pth` остаётся отдельной картой.
+
+Повторная обработка в новое имя:
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 python tools/refine_reconstruction.py \
+  --source outputs/mapping/reconstruction.pth --data data/mapping \
+  --output outputs/mapping/reconstruction_new.pth \
+  --max-candidates 1000 --max-edges 32
+```
+
+Новая RGB-D запись обрабатывается через проверенную калибровку → `prepare` →
+`run` → экспорт, как описано в [руководстве](docs/rosbag_reconstruction.md).
+Просмотр PTH сам по себе не запускает SLAM и не публикует позу в ROS.
+
+## RGB-локализация по готовой карте с ROS bag
+
+Первый терминал, из корня репозитория:
+
+```bash
+source /home/test/droid-runtime/activate.sh
+source /opt/ros/jazzy/setup.bash
+source ros/install/setup.bash
+ros2 launch droid_slam mapping_localization.launch.py
+```
+
+Дождитесь окна карты и `WAITING_IMAGE`. Во втором терминале:
+
+```bash
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /opt/ros/jazzy/setup.bash
+ros2 bag play log_bag_2026-12-07/easy_run --clock 100 \
+  --topics /camera/color/image_raw/png /camera/color/camera_info
+```
+
+Используются RGB и CameraInfo, **без потока глубины**. Масштаб берётся из
+метрической карты. Старт около первой камеры — подсказка поиска, а не
+искусственная нулевая поза. `/droid_slam/pose` — `PoseStamped` в метрах системы
+`droid_map`; `/droid_slam/status` сообщает состояние и причины отказа.
+Это поза оптической камеры, не `base_link`; оси `droid_map` не объявлены Z вверх.
+
+В окне красная камера — текущая поза, оранжевая линия — её путь, синее —
+картографирование. При `LOST`/`STALE` координаты не подставляются.
+**Непрерывное сопровождение всей записи не достигнуто:** 691 поза из 1266 кадров
+(54,6%), p95 задержки 148 мс, максимальный разрыв 8,27 с.
+[Параметры, калибровка и результаты](ros/droid_slam/README.md).
+
+## Экспортировать 2D-карту для Nav2
+
+Готовый результат: [map.yaml](outputs/mapping/map2d/map.yaml),
+[PGM](outputs/mapping/map2d/map.pgm), [превью](outputs/mapping/map2d/preview.png).
+[Профиль](config/robot_map2d.yaml): препятствия от 5 см, робот высотой 30 см,
+разрешение 5 см/клетку. Сохраняются free/occupied/unknown; недостаток наблюдений
+не превращается в свободное пространство.
+
+Повторный экспорт, в новый каталог:
+
+```bash
+source /home/test/droid-runtime/activate.sh
+python tools/export_map2d.py \
+  --reconstruction outputs/mapping/reconstruction1.pth \
+  --output outputs/mapping/map2d_new \
+  --min-obstacle-height 0.05 --robot-height 0.30 --resolution 0.05
+```
+
+Публикация **уже созданной** `outputs/mapping/map2d`:
+
+```bash
+source /home/test/droid-runtime/activate.sh
+source /opt/ros/jazzy/setup.bash
+source ros/install/setup.bash
+ros2 launch droid_slam map2d.launch.py
+```
+
+Для нового экспорта добавьте `map_yaml:="$PWD/outputs/mapping/map2d_new/map.yaml"`.
+Публикуются `/map` и статический TF `map → droid_map`. Новая `map` имеет Z вверх
+и начало под первой камерой; преобразование хранится в `frame_transform.json`.
+Footprint/inflation настраиваются отдельно в Nav2. Четыре клетки на записанной
+траектории содержат редкие препятствия исходной 3D-карты и требуют проверки.
+[Подробная инструкция](docs/map2d_export.md).
+
+## Локализация 2D-лидаром: локальный сценарий AMCL
+
+Используются `/scan` и `/odom`, без цветной камеры. Launch, relay одометрии
+и RViz лежат **вне Git-репозитория**: `$HOME/.local/share/irs-city-replay/`.
+Сценарий загружает `../IRS-MIREA-2026/maps/map_2026_12_08_city_3d/`,
+чьи YAML/PGM побайтно совпадают с `outputs/mapping/map2d/`.
+
+Первый терминал:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch "$HOME/.local/share/irs-city-replay/lidar.launch.py"
+```
+
+После активации map_server и AMCL, второй терминал:
+
+```bash
+cd /home/test/Documents/GitHub/IRS-MIREA-2026
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 bag play log_bag/bag_2026-12-07_19-25-57 --clock 100 \
+  --topics /scan /odom
+```
+
+Поза — `/amcl_pose`; TF — `map → odom → base_link → laser`. Начальная поза
+`[-0.15, -0.53, 0.014]` — x/y/yaw в метрах/радианах; для другого старта её
+нужно изменить либо уточнить через `2D Pose Estimate` в RViz. Не запускайте
+одновременно конкурирующих издателей тех же map/TF. Визуальная и AMCL-оценки
+автоматически не объединяются.
+
+В сохранённой проверке replay получено 532 сообщения AMCL и показаны карта,
+сканы и робот. Это **не процент успешной локализации и не оценка точности**.
+Внешние зависимости, параметры и источники: [conext.md](conext.md#9-локализация-2d-лидаром-на-экспортированной-карте).
+
+## Проверки и установка ROS-пакета
+
+```bash
+source /home/test/droid-runtime/activate.sh
+python -m pip install -r requirements-dev-map2d.txt
+source /opt/ros/jazzy/setup.bash
+source ros/install/setup.bash
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q \
+  tests_rgbd tests_localization tests_map2d ros/droid_slam/test
+```
+
+Известен старый сбой `test_preprocessing_matches_demo_calibration_and_crop`
+с OpenCV 5.0.0: 0,606347 при пороге 0,1. Чувствительный ко времени ROS-тест
+иногда требует отдельного прогона. Не объявляйте весь набор зелёным, игнорируя
+эти ограничения. Реальные replay-проверки описаны в тематических руководствах.
+
+Сборка ROS-пакета для нового workspace:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon --log-base ros/log build --base-paths ros/droid_slam \
+  --build-base ros/build --install-base ros/install --symlink-install
+```
+
+Ниже — исходные материалы DROID-SLAM и подробности прежних интерфейсов.
+Команды установки относятся к подготовке нового окружения, а не к
+переустановке настроенного runtime этого ПК.
+
+---
+
 
 <!-- <center><img src="misc/DROID.png" width="640" style="center"></center> -->
 
@@ -343,11 +538,11 @@ python view_localization.py \
 Use N/P to move between rows, Space to play/pause, and the mouse to inspect the
 cloud. `--frame 300` chooses an initial original video frame; `--step 10` changes
 the N/P increment. Lost intervals remain gaps. Both viewers use the **same**
-reconstruction builder, CUDA multi-view depth filter, reference-camera frustums
-and render settings. This viewer requires CUDA like `view_reconstruction.py`;
-the localization calculation itself still runs on CPU. Defaults are
+reconstruction builder and render settings. Legacy PTHs use the CUDA multi-view
+depth filter; refined PTHs with fused geometry are displayed directly on CPU.
+The localization calculation itself runs on CPU. For legacy maps defaults are
 `--cloud-stride 2 --filter-threshold 0.005 --filter-count 3`, matching the original
-viewer. For geometry export without a graphics window (CUDA is still required):
+viewer. For geometry export without a graphics window (CUDA is required for legacy maps):
 
 ```bash
 python view_localization.py \
@@ -412,11 +607,11 @@ Samsung calibration in the example applies to that camera, not an arbitrary USB
 camera. For streams without rotation metadata, specify `--rotation` if needed.
 
 Omit `--view --preview` to run without a GUI. Localization uses CPU; the optional
-3D viewer uses CUDA and the **same dense reconstruction, multi-view depth filter
-and render settings** as `view_reconstruction.py`. Map geometry is built once in
-the GUI process. Yellow is the current camera, red is its recent path, blue is
-the original map trajectory. Invalid/expired poses hide the yellow camera and
-break the red path. The GUI keeps at most 2,000 path points. Esc in the frame
+3D viewer uses the **same reconstruction builder and render settings** as
+`view_reconstruction.py`: CUDA filtering for legacy maps, stored fused geometry
+on CPU for refined maps. Map geometry is built once in the GUI process. Red is
+the current camera, orange is its recent path, blue is the original trajectory.
+Invalid/expired poses hide the current camera and break the path. The GUI keeps at most 2,000 path points. Esc in the frame
 window, closing the 3D window, or Ctrl-C stops streaming. `--duration 10` and
 `--max-frames 300` provide bounded runs. `--view-screenshot PATH.png` renders the
 first valid live pose in a hidden 3D window; it still requires a display.

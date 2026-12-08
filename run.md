@@ -366,4 +366,23 @@ source /opt/ros/jazzy/setup.bash
 ros2 topic echo /droid_slam/pose
 
 # преобразование 3д карты в 2д для amcl
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+python tools/export_map2d.py \
+  --reconstruction outputs/mapping/reconstruction1.pth \
+  --output outputs/mapping/map2d_new \
+  --min-obstacle-height 0.05 \
+  --robot-height 0.30 \
+  --resolution 0.05
+
+# 2д локализация
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch "$HOME/.local/share/irs-city-replay/lidar.launch.py"
+
+cd /home/test/Documents/GitHub/IRS-MIREA-2026
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 bag play log_bag/bag_2026-12-07_19-25-57 --clock 100 \
+  --topics /scan /odom
 ```
