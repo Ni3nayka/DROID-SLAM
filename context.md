@@ -100,6 +100,12 @@ python view_reconstruction.py outputs/drone_2026_12_17/reconstruction.pth
 
 ## Запуск локализации Romanov в ROS 2
 
+Новый режим `tracking_backend:=hybrid` объединяет native DROID odometry с
+независимыми привязками к готовой карте D435. Команда для ноутбука, критерии
+привязки, параметры времени и диагностика описаны в
+[инструкции гибридной локализации](docs/hybrid_localization.md). Далее приведён
+прежний профиль локализации LK/PnP.
+
 Профиль [localization.yaml](input/romanov_1/localization.yaml) включает 3D-карту
 и предпросмотр текущего кадра. Он принимает PNG из
 `/camera/color/image_raw/png` и калибровку из `/camera/color/camera_info`,

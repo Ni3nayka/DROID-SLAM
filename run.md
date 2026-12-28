@@ -419,4 +419,20 @@ ros2 bag play input/romanov_1/mono_slow \
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 topic echo /droid_slam/pose
+
+.venv/bin/python localize.py \
+  --map outputs/drone_2026_12_17/reconstruction.pth \
+  --video input/drone_2026_12_17_mono/mono_middle.mp4 \
+  --calib input/romanov_1/calibration.txt \
+  --calib-size 1920 1080 \
+  --cache-dir outputs/offline_check_20261228/cache \
+  --output outputs/offline_middle_full
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/offline_middle_full/trajectory.csv \
+  --show-video
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/offline_fast_full/preview/trajectory.csv \
+  --show-video
 ```

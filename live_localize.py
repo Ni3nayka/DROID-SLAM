@@ -18,7 +18,7 @@ from localization.live_matcher import BackgroundMatcher
 from localization.live_output import LiveWriter
 from localization.live_source import LiveSource
 from localization.pose import PoseConfig
-from localization.realtime import LiveConfig, LiveTracker, pose_message
+from localization.realtime import LiveConfig, create_live_tracker, process_live_frame, pose_message
 from localization.video import Preprocessor
 
 
@@ -42,6 +42,9 @@ def parse_args(argv=None):
     p.add_argument("--duration", type=float, help="Stop after this many seconds of streaming")
     p.add_argument("--source-timeout", type=float, default=5., help="Fail if no frame arrives for this long")
     p.add_argument("--pixels", type=int, default=384 * 512)
+    p.add_argument("--tracking-backend", choices=("lk", "hybrid"), default="lk")
+    p.add_argument("--droid-weights", type=Path, default=Path(__file__).resolve().parent / "droid.pth")
+    p.add_argument("--droid-buffer", type=int, default=128)
     p.add_argument("--features", type=int, default=1800)
     p.add_argument("--min-inliers", type=int, default=20)
     p.add_argument("--threads", type=int, default=2)
@@ -63,6 +66,8 @@ def parse_args(argv=None):
         value = getattr(args, name)
         if value is not None and (not np.isfinite(value) or value <= 0):
             p.error(f"--{name.replace('_', '-')} must be finite and positive")
+    if args.droid_buffer < 10:
+        p.error("--droid-buffer must be >= 10")
     if args.features < args.min_inliers or args.min_inliers < 6:
         p.error("Require features >= min-inliers >= 6")
     for size in (args.calib_size, args.capture_size):
@@ -108,7 +113,8 @@ def run(args):
     try:
         logging.info("Preparing map matcher before starting capture...")
         info = matcher.start()
-        tracker = LiveTracker(matcher, pose_config, config)
+        tracker = create_live_tracker(args.tracking_backend, matcher, pose_config, config,
+                                      weights=args.droid_weights, buffer=args.droid_buffer)
         if args.view or args.preview:
             from localization.live_view import LiveViewer
             if args.view_screenshot:
@@ -117,7 +123,7 @@ def run(args):
             logging.info("Preparing viewer...")
             summary["viewer"] = viewer.start()
         from localization.map import file_digest
-        metadata = {"mode": "realtime", "map": str(args.map.resolve()), "map_sha256": info["map_sha256"],
+        metadata = {"mode": "realtime", "tracking_backend": args.tracking_backend, "map": str(args.map.resolve()), "map_sha256": info["map_sha256"],
                     "map_keyframes": info["keyframes"],
                     "input": str(args.video.resolve()) if args.video else "camera_stream",
                     "calib": str(args.calib.resolve()), "calib_sha256": file_digest(args.calib),
@@ -149,10 +155,10 @@ def run(args):
             frame = source.slot.take(timeout=.005)
             if frame is None:
                 if last_message is not None and now > last_message["valid_until_monotonic"] and tracker.state != "STALE":
-                    tracker.invalidate()
+                    tracker.mark_stale()
                     message = dict(last_message, state="STALE", valid=False, position=None,
                                    quaternion_xyzw=None, reason="no_fresh_frame", published_monotonic=now,
-                                   inliers=0, method="none", reprojection_error_px=None,
+                                   inliers=0, matches=0, method="none", reprojection_error_px=None,
                                    frame_age_ms=(now - last_message["received_monotonic"]) * 1000)
                     writer.append(None, None, "lost", message["reason"], message)
                     if viewer:
@@ -172,16 +178,19 @@ def run(args):
             sample = frame.sample
             frame_started = time.monotonic()
             image, K = preprocessor.process(sample.image)
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            pose, status, reason = tracker.process_frame(sample.index, gray, K, frame.received_monotonic)
+            stamp_ns = round(sample.timestamp * 1e9)
+            pose, status, reason = process_live_frame(tracker, args.tracking_backend, sample.index,
+                                                      image, K, frame.received_monotonic, stamp_ns)
             published = time.monotonic()
             elapsed_ms = (published - frame_started) * 1000
             message = pose_message(sample, pose, tracker.state, reason, frame.received_monotonic,
                                    published, elapsed_ms, config.max_frame_age)
             if pose is not None and not message["valid"]:
-                tracker.invalidate()
+                tracker.mark_stale()
                 pose, status, reason = None, "lost", "publishing_deadline_exceeded"
                 message.update(state="STALE", reason=reason)
+            if args.tracking_backend == "hybrid":
+                message.update(tracker.diagnostics(), source_stamp_ns=stamp_ns)
             if not message["valid"] or last_message is None or not last_message["valid"]:
                 track_segment += 1
             message["track_segment"] = track_segment
@@ -216,7 +225,7 @@ def run(args):
         if writer is not None:
             terminal = dict(last_message or {}, schema_version=1, valid=False, state="STOPPED" if completed else "ERROR",
                             position=None, quaternion_xyzw=None, reason=end_reason if completed else error,
-                            inliers=0, method="none", reprojection_error_px=None,
+                            inliers=0, matches=0, method="none", reprojection_error_px=None,
                             published_monotonic=stopped, valid_until_monotonic=stopped)
             try:
                 writer.append(None, None, "lost", terminal["reason"], terminal)

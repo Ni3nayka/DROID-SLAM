@@ -96,6 +96,9 @@ class LiveTracker(MapTracker):
         self.state = state
         self.stats["resets"] += 1
 
+    def mark_stale(self):
+        self.invalidate()
+
     def _propagate(self, result):
         request = result.request
         method = ("map_global" if request.global_search or
@@ -268,6 +271,25 @@ class LiveTracker(MapTracker):
         return pose, status, reason
 
 
+def create_live_tracker(backend, matcher, pose_config, config, *, weights=None, buffer=128, search=None):
+    if backend == "lk":
+        return LiveTracker(matcher, pose_config, config, search=search)
+    if backend == "hybrid":
+        from .droid_odometry import NativeDroidOdometry
+        from .hybrid import HybridTracker
+        odometry = (NativeDroidOdometry(buffer=buffer) if weights is None else
+                    NativeDroidOdometry(weights=weights, buffer=buffer))
+        return HybridTracker(matcher, odometry, config, search=search)
+    raise ValueError(f"Unknown tracking backend: {backend}")
+
+
+def process_live_frame(tracker, backend, frame_id, image, K, received, stamp_ns, deadline=None):
+    if backend == "hybrid":
+        return tracker.process_frame(frame_id, image, K, received, stamp_ns, deadline)
+    import cv2
+    return tracker.process_frame(frame_id, cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), K, received)
+
+
 def pose_message(sample, pose, state, reason, received, published, processing_ms, max_age):
     """JSON-safe current pose. Consumers MUST also check valid_until_monotonic."""
     valid = pose is not None and state == "TRACKING" and published - received <= max_age
@@ -278,7 +300,7 @@ def pose_message(sample, pose, state, reason, received, published, processing_ms
             "frame_age_ms": max(0., published - received) * 1000, "processing_ms": processing_ms,
             "position": pose.center.tolist() if valid else None,
             "quaternion_xyzw": pose.quaternion.tolist() if valid else None,
-            "inliers": len(pose.uv) if valid else 0,
+            "inliers": len(pose.uv) if valid else 0, "matches": pose.matches if valid else 0,
             "reprojection_error_px": pose.median_error if valid else None,
             "method": pose.method if valid else "none", "units": "map_units",
             "orientation": "camera_to_world"}

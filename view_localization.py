@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import time
 
@@ -51,6 +52,42 @@ def build_geometry(reference_map, rows, scale=1., stride=2, filter_threshold=.00
     return cloud, old, new
 
 
+def screen_size():
+    """Use physical screen dimensions when a desktop is available."""
+    try:
+        import tkinter
+    except ImportError:
+        return 1280, 720
+    try:
+        root = tkinter.Tk()
+        try:
+            root.withdraw()
+            return root.winfo_screenwidth(), root.winfo_screenheight()
+        finally:
+            root.destroy()
+    except tkinter.TclError:
+        return 1280, 720
+
+
+def comparison_layout(width, height):
+    """Reserve room for desktop panels, window decorations and a horizontal gap."""
+    side = min(40, width // 16)
+    top = min(90, height // 8)
+    gap = min(80, width // 8)
+    available_height = max(1, height - top - min(120, height // 5))
+    map_size = max(1, min(960, (width - 2 * side - gap) // 2, available_height))
+    video_left = side + map_size + gap
+    return (dict(left=side, top=top, width=map_size, height=map_size),
+            dict(left=video_left, top=top, width=max(1, min(1440, width - video_left - side)),
+                 height=available_height))
+
+
+def resize_video(image, width, height):
+    factor = min(1., width / image.shape[1], height / image.shape[0])
+    size = (max(1, round(image.shape[1] * factor)), max(1, round(image.shape[0] * factor)))
+    return cv2.resize(image, size) if size != (image.shape[1], image.shape[0]) else image
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trajectory", type=Path, required=True)
@@ -93,9 +130,19 @@ def main():
     print(f"Map points: {len(cloud.points)}; trajectory rows: {len(rows)}; valid positions: {len(new.points)}")
     if args.no_window:
         return
+    show_video = args.show_video and not args.screenshot and isinstance(metadata.get("video"), dict)
+    if args.show_video and not args.screenshot and not show_video:
+        print("No source video metadata; opening map only.")
+    map_window = dict(width=960, height=960)
+    video_window = None
+    if show_video:
+        # Qt can otherwise auto-scale an already screen-sized image on X11.
+        # Explicit user DPI settings retain priority.
+        os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "0")
+        map_window, video_window = comparison_layout(*screen_size())
     vis = o3d.visualization.VisualizerWithKeyCallback()
-    if not vis.create_window(window_name="Localization: N/P frame, Space play/pause", width=960, height=960,
-                             visible=not bool(args.screenshot)):
+    if not vis.create_window(window_name="Localization: N/P frame, Space play/pause",
+                             visible=not bool(args.screenshot), **map_window):
         raise RuntimeError("Cannot open visualization window; use --no-window --export for headless export")
     configure_rendering(vis)
     for geometry in [cloud, old, new]:
@@ -116,9 +163,7 @@ def main():
     if args.frame is not None:
         state["row"] = min(range(len(rows)), key=lambda i: abs(int(rows[i]["frame_index"]) - args.frame))
     video = None
-    if args.show_video and not args.screenshot and "video" in metadata:
-        import av
-        video = av.open(metadata["input"])
+    video_window_created = False
 
     def show():
         row = rows[state["row"]]
@@ -145,8 +190,8 @@ def main():
                     image = frame.to_ndarray(format="bgr24")
                     rotation = metadata["video"].get("display_rotation", 0)
                     image = np.ascontiguousarray(np.rot90(image, (rotation // 90) % 4))
-                    factor = min(1., 960 / image.shape[1])
-                    cv2.imshow("Source video", cv2.resize(image, None, fx=factor, fy=factor))
+                    cv2.imshow("Source video", resize_video(image, video_window["width"],
+                                                          video_window["height"]))
                     cv2.waitKey(1)
                     break
 
@@ -167,6 +212,8 @@ def main():
             delay = max(.001, float(rows[index + 1]["timestamp_sec"]) - float(rows[index]["timestamp_sec"]))
             if time.monotonic() - state["last_time"] >= delay:
                 move(1)
+        if video is not None:
+            cv2.waitKey(1)
         return False
 
     vis.register_key_callback(ord("N"), lambda _: move(args.step))
@@ -174,6 +221,18 @@ def main():
     vis.register_key_callback(32, toggle)
     vis.register_animation_callback(animate)
     try:
+        if show_video:
+            import av
+            source = metadata.get("input")
+            if not source:
+                raise ValueError("Source video path is missing from metadata.json")
+            try:
+                video = av.open(source)
+            except (OSError, ValueError, av.error.FFmpegError) as exc:
+                raise RuntimeError(f"Cannot open source video {source}: {exc}") from exc
+            cv2.namedWindow("Source video", cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
+            video_window_created = True
+            cv2.moveWindow("Source video", video_window["left"], video_window["top"])
         show()
         if args.screenshot:
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
@@ -189,7 +248,8 @@ def main():
         vis.destroy_window()
         if video is not None:
             video.close()
-        cv2.destroyAllWindows()
+        if video_window_created:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

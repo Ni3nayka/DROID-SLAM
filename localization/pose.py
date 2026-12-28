@@ -26,9 +26,17 @@ class PoseEstimate:
     query_ids: np.ndarray
     reference_ids: np.ndarray
     matches: int
-    median_error: float
+    median_error: float | None
     coverage: float
     method: str = "matching"
+
+    @classmethod
+    def from_camera_pose(cls, center, rotation, method):
+        """Construct an estimated transform without invented image matches."""
+        rvec = cv2.Rodrigues(np.asarray(rotation, dtype=np.float64).T)[0]
+        tvec = -rotation.T @ np.asarray(center, dtype=np.float64).reshape(3, 1)
+        return cls(rvec, tvec, np.empty((0, 3)), np.empty((0, 2)),
+                   np.empty(0, dtype=int), np.empty(0, dtype=int), 0, None, 0., method)
 
     @property
     def rotation(self):

@@ -30,7 +30,7 @@ from localization.live_matcher import BackgroundMatcher
 from localization.live_source import LatestSlot
 from localization.live_view import LiveViewer
 from localization.live_output import LiveWriter
-from localization.realtime import LiveConfig, LiveTracker, SpatialSearchConfig, pose_message
+from localization.realtime import LiveConfig, SpatialSearchConfig, create_live_tracker, process_live_frame, pose_message
 from localization.video import VideoSample
 from .calibration import from_camera_info, from_file, save_camera_info
 from .image_source import RosFrame, decode_image, frame_deadline, stamp_ns
@@ -42,7 +42,8 @@ DEFAULTS = dict(map_path='', calib_path='', calib_width=0, calib_height=0,
     show_gui=True, show_preview=True, map_view=False, screenshot_path='', output_dir='', overwrite=False,
     qos_reliability='reliable', check_header_age=True, pixels=384 * 512,
     features=1800, contrast_threshold=.04, min_inliers=20, threads=2, matcher_threads=2,
-    cache_dir='', map_frame='droid_map', camera_frame='droid_camera_optical_frame',
+    cache_dir='', tracking_backend='lk', droid_weights='', droid_buffer=128,
+    map_frame='droid_map', camera_frame='droid_camera_optical_frame',
     scale_to_meters=0., publish_tf=False, max_frames=0, duration=0.,
     known_start=False, start_radius=.5, tracking_radius=.8, max_reference_candidates=24,
     max_speed=.5, global_min_inliers=40)
@@ -68,6 +69,8 @@ class LocalizationNode(Node):
         for name in ('pixels', 'features', 'min_inliers', 'threads', 'matcher_threads', *LiveConfig.__dataclass_fields__):
             if not np.isfinite(p[name]) or p[name] <= 0:
                 raise ValueError(f'{name} must be finite and positive')
+        if p['tracking_backend'] not in ('lk', 'hybrid') or p['droid_buffer'] < 10:
+            raise ValueError('Require tracking_backend lk or hybrid, droid_buffer >= 10')
         if p['features'] < p['min_inliers'] or p['min_inliers'] < 6:
             raise ValueError('Require features >= min_inliers >= 6')
         if not np.isfinite(p['contrast_threshold']) or p['contrast_threshold'] <= 0:
@@ -133,7 +136,8 @@ class LocalizationNode(Node):
         now = time.monotonic()
         packet = dict(packet)
         if packet['valid'] and now > packet['valid_until_monotonic']:
-            packet.update(valid=False, position=None, quaternion_xyzw=None, state='STALE', reason='publisher_deadline')
+            packet.update(valid=False, position=None, quaternion_xyzw=None, state='STALE', reason='publisher_deadline',
+                          inliers=0, matches=0, method='none', reprojection_error_px=None)
         if packet['valid']:
             self.publish_ages.append((now - packet['received_monotonic']) * 1000)
             if packet.get('image_to_pose_ms') is not None:
@@ -176,7 +180,8 @@ class LocalizationNode(Node):
             self._send(packet)
         elif self.last_packet and self.last_packet['valid'] and time.monotonic() > self.last_packet['valid_until_monotonic']:
             self._send(dict(self.last_packet, valid=False, position=None, quaternion_xyzw=None,
-                            state='STALE', reason='no_fresh_pose'))
+                            state='STALE', reason='no_fresh_pose', inliers=0, matches=0, method='none',
+                            reprojection_error_px=None))
 
     def _work(self):
         p = self.options
@@ -202,16 +207,27 @@ class LocalizationNode(Node):
             if writer:
                 writer.append(sample, pose, status, packet['reason'], packet)
 
-        def invalid(state, reason, frame=None):
+        def invalid(state, reason, frame=None, begin=None):
             nonlocal segment
             segment += 1
-            packet = dict(last_packet or {}, schema_version=1, state=state, reason=reason, valid=False,
-                          position=None, quaternion_xyzw=None, inliers=0, method='none',
-                          valid_until_monotonic=time.monotonic(), published_monotonic=time.monotonic(),
+            now = time.monotonic()
+            if frame is not None:
+                stamp = stamp_ns(frame.message.header)
+                sample = VideoSample(frame.index, stamp / 1e9, stamp, '1/1000000000', 'ros_header', None, 0)
+                packet = pose_message(sample, None, state, reason, frame.received, now,
+                                      (now - begin) * 1000, p['max_frame_age'])
+                packet.update(ros_stamp_ns=stamp, image_frame=frame.message.header.frame_id,
+                              calibration_source=calibration.source if calibration is not None else None,
+                              image_to_pose_ms=max(0., (frame.ros_received_ns - stamp) / 1e6) +
+                              (now - frame.received) * 1000 if p['check_header_age'] else None)
+            else:
+                packet = dict(last_packet or {})
+            packet.update(schema_version=1, state=state, reason=reason, valid=False,
+                          position=None, quaternion_xyzw=None, inliers=0, matches=0, method='none', reprojection_error_px=None,
+                          valid_until_monotonic=now, published_monotonic=now,
                           units='map_units', track_segment=segment)
-            if frame:
-                packet.update(frame_index=frame.index, ros_stamp_ns=stamp_ns(frame.message.header),
-                              image_frame=frame.message.header.frame_id)
+            if tracker is not None and p['tracking_backend'] == 'hybrid':
+                packet.update(tracker.diagnostics())
             emit(packet)
 
         try:
@@ -226,7 +242,9 @@ class LocalizationNode(Node):
                 PoseConfig(min_inliers=p['min_inliers']), Path(p['cache_dir']).expanduser() if p['cache_dir'] else prepare() / '.cache/localization',
                 p['matcher_threads'], prepare_retrieval=search is not None)
             info = matcher.start()
-            tracker = LiveTracker(matcher, PoseConfig(min_inliers=p['min_inliers']), config, search=search)
+            tracker = create_live_tracker(p['tracking_backend'], matcher, PoseConfig(min_inliers=p['min_inliers']),
+                config, search=search, weights=Path(p['droid_weights']).expanduser() if p['droid_weights'] else prepare() / 'droid.pth',
+                buffer=p['droid_buffer'])
             if p['show_gui'] or p['show_preview']:
                 screenshot = Path(p['screenshot_path']).expanduser() if p['screenshot_path'] else None
                 if screenshot:
@@ -258,7 +276,7 @@ class LocalizationNode(Node):
                 frame = self.frames.take(.01)
                 if frame is None:
                     if last_packet and last_packet['state'] not in ('STALE', 'WAITING_IMAGE') and time.monotonic() > last_packet['valid_until_monotonic']:
-                        tracker.invalidate()
+                        tracker.mark_stale()
                         invalid('STALE', 'no_fresh_image')
                     continue
                 begin = time.monotonic()
@@ -266,44 +284,61 @@ class LocalizationNode(Node):
                     deadline = frame_deadline(frame, config.max_frame_age, p['check_header_age'],
                                               self.get_parameter('use_sim_time').value)
                     if begin > deadline:
-                        raise ValueError('Frame expired in input queue')
+                        rejected += 1
+                        tracker.mark_stale()
+                        invalid('STALE', 'frame_expired_in_input_queue', frame, begin)
+                        continue
                     image = decode_image(frame.message, p['image_transport'])
                     with self.info_lock:
                         ci = self.camera_info
                     current = self.fixed_calibration or (from_camera_info(ci, p['input_rectified'], p['camera_info_topic']) if ci else None)
                     if current is None:
                         tracker.invalidate()
-                        invalid('WAITING_CALIBRATION', 'waiting_for_color_CameraInfo', frame)
+                        invalid('WAITING_CALIBRATION', 'waiting_for_color_CameraInfo', frame, begin)
                         continue
                     current.check_image(image, frame.message.header.frame_id)
                     if current != calibration:
-                        tracker.invalidate('INITIALIZING')
+                        if p['tracking_backend'] == 'hybrid':
+                            if calibration is not None:
+                                tracker.invalidate('INITIALIZING', reset_prior=True)
+                        else:
+                            tracker.invalidate('INITIALIZING')
                         calibration = current
                         preprocessor = calibration.preprocessor(p['pixels'])
                         metadata['calibration'] = asdict(calibration)
                         if ci and not self.fixed_calibration and p['save_calibration_path']:
                             save_camera_info(p['save_calibration_path'], ci)
                     stamp = stamp_ns(frame.message.header)
-                    if ((last_stamp is not None and stamp <= last_stamp) or
-                            (last_image_frame is not None and last_image_frame != frame.message.header.frame_id)):
-                        tracker.invalidate()
+                    stamp_reversed = last_stamp is not None and stamp <= last_stamp
+                    camera_changed = last_image_frame is not None and last_image_frame != frame.message.header.frame_id
+                    if camera_changed or stamp_reversed:
+                        if p['tracking_backend'] == 'hybrid':
+                            tracker.invalidate(reset_prior=True)
+                        else:
+                            tracker.invalidate()
                         segment += 1
                     last_stamp, last_image_frame = stamp, frame.message.header.frame_id
                     working, K = preprocessor.process(image)
                 except (ValueError, cv2.error) as exc:
                     rejected += 1
-                    tracker.invalidate()
-                    invalid('INVALID_INPUT', str(exc), frame)
+                    if str(exc) == 'Image arrived with an expired ROS timestamp':
+                        tracker.mark_stale()
+                        invalid('STALE', 'expired_ros_timestamp', frame, begin)
+                    else:
+                        tracker.invalidate()
+                        invalid('INVALID_INPUT', str(exc), frame, begin)
                     continue
-                gray = cv2.cvtColor(working, cv2.COLOR_BGR2GRAY)
-                pose, status, reason = tracker.process_frame(frame.index, gray, K, frame.received)
+                pose, status, reason = process_live_frame(tracker, p['tracking_backend'], frame.index, working, K,
+                                                          frame.received, stamp, deadline)
                 now = time.monotonic()
                 sample = VideoSample(frame.index, stamp / 1e9, stamp, '1/1000000000', 'ros_header', None, 0)
                 if now > deadline:
-                    tracker.invalidate()
+                    tracker.mark_stale()
                     pose, status, reason = None, 'lost', 'frame_deadline_exceeded'
                 packet = pose_message(sample, pose, tracker.state, reason, frame.received, now,
                                       (now - begin) * 1000, config.max_frame_age)
+                if p['tracking_backend'] == 'hybrid':
+                    packet.update(tracker.diagnostics())
                 if not packet['valid'] or not last_packet or not last_packet['valid']:
                     segment += 1
                 packet.update(ros_stamp_ns=stamp, image_frame=frame.message.header.frame_id,

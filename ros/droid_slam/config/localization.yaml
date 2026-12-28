@@ -22,6 +22,9 @@
     check_header_age: true
     use_sim_time: false
     pixels: 196608
+    tracking_backend: lk
+    droid_weights: ''
+    droid_buffer: 128
     features: 1800
     contrast_threshold: 0.04
     min_inliers: 20

@@ -606,7 +606,12 @@ Use calibration for the actual camera/lens, crop, orientation and zoom. The
 Samsung calibration in the example applies to that camera, not an arbitrary USB
 camera. For streams without rotation metadata, specify `--rotation` if needed.
 
-Omit `--view --preview` to run without a GUI. Localization uses CPU; the optional
+Select `--tracking-backend hybrid` for native CUDA DROID odometry aligned to the
+separately built map using independent PnP anchors. The default `lk` mode uses
+CPU localization. See the [hybrid guide](docs/hybrid_localization.md) for
+launch parameters, scale alignment, diagnostics and the Romanov example.
+
+Omit `--view --preview` to run without a GUI. The optional
 3D viewer uses the **same reconstruction builder and render settings** as
 `view_reconstruction.py`: CUDA filtering for legacy maps, stored fused geometry
 on CPU for refined maps. Map geometry is built once in the GUI process. Red is
@@ -699,7 +704,9 @@ and publishes localization status, with optional metric pose/TF after map scale
 calibration. It includes calibration read from the connected D435, a video
 publisher, and ROS integration tests. Build, launch, camera serial details and
 coordinate conventions are documented in the [package guide](ros/droid_slam/README.md).
-Existing standalone commands remain available.
+Select `tracking_backend:=hybrid` to use native DROID odometry plus map
+localization. See the [hybrid guide](docs/hybrid_localization.md). Existing
+standalone commands remain available.
 
 ## Offline ROS bag RGB-D reconstruction
 

@@ -53,11 +53,12 @@ class ResultWriter:
             values = np.r_[pose.center * self.scale, pose.quaternion]
             row.update(zip(["x", "y", "z", "qx", "qy", "qz", "qw"], [f"{v:.10g}" for v in values]))
             row.update(method=pose.method, inliers=len(pose.uv), matches=pose.matches,
-                       inlier_ratio=len(pose.uv) / pose.matches, coverage=pose.coverage,
+                       inlier_ratio=len(pose.uv) / pose.matches if pose.matches else 0, coverage=pose.coverage,
                        reprojection_error_px=pose.median_error,
                        reference_ids=";".join(map(str, np.unique(pose.reference_ids))))
-            self.errors.append(pose.median_error)
-            self.inlier_counts.append(len(pose.uv))
+            if pose.median_error is not None:
+                self.errors.append(pose.median_error)
+                self.inlier_counts.append(len(pose.uv))
         if status == "lost":
             if self.open_lost is None:
                 self.open_lost = {"start_frame": sample.index, "start_sec": sample.timestamp}
@@ -92,7 +93,7 @@ class ResultWriter:
 def diagnostic_image(image, K, pose, status, sample):
     from .pose import project
     image = image.copy()
-    if pose is not None:
+    if pose is not None and len(pose.xyz):
         projected, _ = project(pose.xyz, pose.rvec, pose.tvec, K)
         for observed, predicted in zip(pose.uv, projected):
             a = tuple(np.rint(observed).astype(int))
@@ -100,7 +101,7 @@ def diagnostic_image(image, K, pose, status, sample):
             cv2.circle(image, a, 2, (0, 220, 0), -1)
             cv2.line(image, a, b, (0, 0, 255), 1)
     label = f"{sample.index}  {sample.timestamp:.3f}s  {status}"
-    if pose is not None:
+    if pose is not None and pose.median_error is not None:
         label += f"  n={len(pose.uv)} err={pose.median_error:.2f}px"
     cv2.rectangle(image, (0, 0), (image.shape[1], 25), (0, 0, 0), -1)
     cv2.putText(image, label, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, .43, (255, 255, 255), 1)
