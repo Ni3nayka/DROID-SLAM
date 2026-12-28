@@ -386,3 +386,37 @@ export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 bag play log_bag/bag_2026-12-07_19-25-57 --clock 100 \
   --topics /scan /odom
 ```
+
+```bash
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+python view_reconstruction.py outputs/drone_2026_12_17/reconstruction.pth
+
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+python view_reconstruction.py outputs/drone_2026_12_17/reconstruction.pth \
+  --filter_threshold .01 --filter_count 2
+
+
+==================================================================================
+
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /home/test/droid-runtime/activate.sh
+source /opt/ros/jazzy/setup.bash
+source ros/install/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch droid_slam localization.launch.py \
+  params_file:="$PWD/input/romanov_1/localization.yaml" \
+  output_dir:="$(mktemp -d "$PWD/outputs/romanov_1_localization_XXXXXX")"
+
+cd /home/test/Documents/GitHub/DROID-SLAM
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 bag play input/romanov_1/mono_slow \
+  --clock 100 --delay 5 \
+  --qos-profile-overrides-path input/romanov_1/playback_qos.yaml
+
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 topic echo /droid_slam/pose
+```

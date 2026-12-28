@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline ROS RGB-D mapping: prepare an MCAP, run DROID, export PTH/PLY."""
+"""Offline RGB-D mapping: prepare ROS 2 MCAP or explicit ROS 1 raw Image bags."""
 import argparse
 import json
 from pathlib import Path
@@ -34,6 +34,10 @@ def parse_args(argv=None):
     prep.add_argument('--pixels', type=positive_int, default=384*512)
     prep.add_argument('--min-depth', type=float, default=.3)
     prep.add_argument('--max-depth', type=float, default=8.)
+    prep.add_argument('--ros1-raw', action='store_true',
+                      help='Read a ROS 1 .bag with raw sensor_msgs/Image streams and external calibration')
+    prep.add_argument('--allow-no-camera-info', action='store_true',
+                      help='Explicitly acknowledge verified external calibration/device/depth units for a CameraInfo-free ROS 1 bag')
     run = commands.add_parser('run', help='Build and save a new RGB-D reconstruction')
     run.add_argument('--data', type=Path, required=True)
     run.add_argument('--output', type=Path, required=True)
@@ -55,11 +59,21 @@ def main(argv=None):
         raise KeyboardInterrupt(f'Interrupted by signal {signum}')
     signal.signal(signal.SIGTERM, interrupted)
     if args.command == 'prepare':
-        from rgbd_reconstruction.bag import prepare_bag
-        manifest = prepare_bag(args.bag, args.output, rgb_topic=args.rgb_topic, depth_topic=args.depth_topic,
-            color_info_topic=args.color_info_topic, depth_info_topic=args.depth_info_topic,
-            calibration_path=args.calibration, sync_tolerance_ms=args.sync_ms, stride=args.stride,
-            max_frames=args.max_frames, pixels=args.pixels, min_depth=args.min_depth, max_depth=args.max_depth)
+        if args.ros1_raw:
+            from rgbd_reconstruction.ros1_bag import prepare_ros1_bag
+            manifest = prepare_ros1_bag(args.bag, args.output,
+                rgb_topic=args.rgb_topic, depth_topic=args.depth_topic,
+                calibration_path=args.calibration, sync_tolerance_ms=args.sync_ms, stride=args.stride,
+                max_frames=args.max_frames, pixels=args.pixels, min_depth=args.min_depth, max_depth=args.max_depth,
+                allow_missing_camera_info=args.allow_no_camera_info)
+        else:
+            if args.allow_no_camera_info:
+                raise ValueError('--allow-no-camera-info applies only with --ros1-raw')
+            from rgbd_reconstruction.bag import prepare_bag
+            manifest = prepare_bag(args.bag, args.output, rgb_topic=args.rgb_topic, depth_topic=args.depth_topic,
+                color_info_topic=args.color_info_topic, depth_info_topic=args.depth_info_topic,
+                calibration_path=args.calibration, sync_tolerance_ms=args.sync_ms, stride=args.stride,
+                max_frames=args.max_frames, pixels=args.pixels, min_depth=args.min_depth, max_depth=args.max_depth)
         print(json.dumps({'prepared': str(args.output.resolve()), 'image_size': manifest['image_size'],
                           'stats': manifest['stats']}, indent=2), flush=True)
     elif args.command == 'run':

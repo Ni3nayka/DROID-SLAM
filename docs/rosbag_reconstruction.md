@@ -1,4 +1,51 @@
-# RGB-D реконструкция из ROS 2 MCAP
+# RGB-D реконструкция из ROS 2 MCAP и ROS 1 bag
+
+## Отдельный режим ROS 1 с raw Image
+
+`prepare --ros1-raw` читает ROS 1 `.bag` через `rosbags`, без ROS 1 runtime,
+`rosbag play` или ROS bridge. Поддерживаются RGB `rgb8`/`bgr8` и depth `16UC1`
+в `sensor_msgs/Image`, с учётом row stride и byte order. Этот режим предназначен
+для записей **без CameraInfo** и требует явного `--allow-no-camera-info`, а также
+внешней калибровки с подтверждёнными профилями и единицами глубины. Он не меняет
+строгую политику CameraInfo существующего режима ROS 2 PNG.
+
+Для записи `realsense_2026-12-17-16-59-36.bag` профили RGB/depth — 848×480,
+около 30 Гц. Точная заводская калибровка D435 `948122071094` для этих разрешений
+сохранена в `outputs/my_map_08/logs/realsense-device-calibration.txt`. Внешний
+калибровочный JSON и происхождение параметров —
+`outputs/drone_2026_12_17_audit/calibration.json`. Серийного номера в bag нет;
+использование этого экземпляра камеры подтверждено пользователем. Глубина
+ROS-драйвера `16UC1` задаётся в миллиметрах, scale `0.001`.
+
+```bash
+source /home/test/droid-runtime/activate.sh
+python tools/reconstruct_rosbag.py prepare \
+  --ros1-raw --allow-no-camera-info \
+  --bag /media/test/3436-3563/DATA-DROIDSLAM-2026_12_13/realsense_2026-12-17-16-59-36.bag \
+  --rgb-topic /camera/color/image_raw \
+  --depth-topic /camera/depth/image_rect_raw \
+  --calibration outputs/drone_2026_12_17_audit/calibration.json \
+  --stride 2 --sync-ms 1 --output data/drone_2026_12_17_new
+python tools/reconstruct_rosbag.py run \
+  --data data/drone_2026_12_17_new --output outputs/drone_2026_12_17_new \
+  --weights /home/test/droid-runtime/source/droid.pth --buffer 1536 --anchor-step 8
+```
+
+Имена топиков raw нужно указать явно: общие значения CLI по умолчанию остаются
+ROS 2 PNG. Исходные timestamps сохраняются, RGB/depth связываются однозначно,
+глубина регистрируется в RGB. Отсутствие CameraInfo фиксируется в manifest,
+оно не скрывается синтетическими CameraInfo или предположениями о калибровке.
+Все выходные каталоги должны быть новыми.
+
+Итоговый ожидаемый путь текущей записи:
+
+```bash
+python view_reconstruction.py outputs/drone_2026_12_17/reconstruction.pth
+```
+
+Ограничения движения по плоскости автоматически не применяются: обычный
+RGB-D mapper сохраняет полное пространственное движение камеры. ИК-потоки,
+IMU, LiDAR и одометрия в этот запуск не включаются.
 
 `tools/reconstruct_rosbag.py` строит новую карту по записанным RGB и глубине.
 Это отдельный офлайн-режим: запускать драйверы, `ros2 bag play` или ROS-ноду
