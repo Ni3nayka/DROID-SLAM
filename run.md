@@ -435,4 +435,13 @@ ros2 topic echo /droid_slam/pose
 .venv/bin/python view_localization.py \
   --trajectory outputs/offline_fast_full/preview/trajectory.csv \
   --show-video
+
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/droid_fixed_map_fast_full/trajectory.csv \
+  --show-video
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/droid_fixed_map_middle_full/trajectory.csv \
+  --show-video
 ```
