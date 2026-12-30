@@ -128,14 +128,26 @@ class OfflineViewerTests(unittest.TestCase):
         self.named.assert_not_called()
         self.assertNotIn('QT_AUTO_SCREEN_SCALE_FACTOR', os.environ)
 
+    def test_legacy_export_keeps_geometry_names(self):
+        for geometry in self.geometry[1:]:
+            geometry.points = o3d.utility.Vector3dVector([[0., 0., 0.], [1., 0., 0.]])
+            geometry.lines = o3d.utility.Vector2iVector([[0, 1]])
+        destination = self.path / 'export'
+        self.run_main('--show-video', '--no-window', '--export', str(destination))
+        self.assertEqual(sorted(p.name for p in destination.iterdir()),
+                         ['map.ply', 'map_trajectory.ply', 'video_trajectory.ply'])
+        self.vis.create_window.assert_not_called()
+        self.open_video.assert_not_called()
+
     def test_comparison_uses_single_index_for_lost_navigation_and_pause(self):
-        def assert_image(index):
+        def assert_image(index, sought=True):
             title, image = self.imshow.call_args.args
             self.assertEqual(title, 'Source video')
             np.testing.assert_array_equal(image, np.rot90(self.images[index]))
             # The decoder seeks relative to the stream's original PTS offset.
-            tick = self.video.seek.call_args.args[0]
-            self.assertLessEqual(abs(tick - (10500 + index * 200)), 1)
+            if sought:
+                tick = self.video.seek.call_args.args[0]
+                self.assertLessEqual(abs(tick - (10500 + index * 200)), 1)
 
         def run():
             callbacks = dict(call.args for call in self.vis.register_key_callback.call_args_list)
@@ -150,7 +162,8 @@ class OfflineViewerTests(unittest.TestCase):
             self.assertEqual(self.wait_key.call_count, waits + 2)
             self.assertEqual(self.video.seek.call_count, seeks)
             callbacks[ord('N')](self.vis)
-            assert_image(2)
+            assert_image(2, sought=False)
+            self.assertEqual(self.video.seek.call_count, seeks)
             live = self.vis.add_geometry.call_args.args[0]
             np.testing.assert_allclose(np.asarray(live.points)[0], [2, 3, 4])
             callbacks[ord('P')](self.vis)
@@ -160,15 +173,17 @@ class OfflineViewerTests(unittest.TestCase):
             assert_image(0)
             np.testing.assert_allclose(np.asarray(self.vis.add_geometry.call_args.args[0].points)[0], [0, 0, 0])
             callbacks[32](self.vis)
+            seeks = self.video.seek.call_count
             self.now += .21
             animate(self.vis)
-            assert_image(1)
+            assert_image(1, sought=False)
+            self.assertEqual(self.video.seek.call_count, seeks)
             callbacks[32](self.vis)
             seeks = self.video.seek.call_count
             self.now += 5
             animate(self.vis)
             self.assertEqual(self.video.seek.call_count, seeks)
-            assert_image(1)
+            assert_image(1, sought=False)
 
         self.vis.run.side_effect = run
         self.run_main('--show-video', '--frame', '1')
@@ -194,6 +209,70 @@ class OfflineViewerTests(unittest.TestCase):
             self.run_main('--show-video')
         self.vis.destroy_window.assert_called_once_with()
         self.named.assert_not_called()
+
+    def test_continuous_geometry_breaks_and_odometry_color(self):
+        def row(index, status, segment, generation):
+            return dict(frame_index=index, x=index, y=0, z=0, status=status,
+                        segment_id=segment, generation=generation)
+
+        rows = [row(0, 'localized', '1', '0'), row(1, 'odometry', '1', '0'),
+                row(2, 'localized', '1', '0'), row(3, 'localized', '1', '0'),
+                row(4, 'lost', '', ''), row(5, 'relocalized', '2', '0'),
+                row(6, 'localized', '3', '0'), row(7, 'odometry', '3', '1'),
+                row(8, 'localized', '3', '1')]
+        points, lines, colors = viewer.colored_trajectory(rows)
+        self.assertEqual(points[:, 0].tolist(), [0, 1, 2, 3, 5, 6, 7, 8])
+        self.assertEqual(lines.tolist(), [[0, 1], [1, 2], [2, 3], [6, 7]])
+        np.testing.assert_array_equal(colors, [viewer.ODOMETRY_COLOR, viewer.ODOMETRY_COLOR,
+                                               viewer.DIRECT_COLOR, viewer.ODOMETRY_COLOR])
+
+    def test_continuous_late_playback_home_end_and_pose_color(self):
+        self.metadata['mode'] = 'droid_fixed_map_continuous'
+        self.write_metadata()
+        for i, row in enumerate(self.rows):
+            row.update(pts=10500 + 200*i, time_base='1/1000', timestamp_source='pts',
+                       segment_id='1', generation='0', repeat='0', representative_frame=i, direct='1')
+        self.rows[2].update(status='odometry', direct='0', qz=np.sqrt(.5), qw=np.sqrt(.5))
+        with self.trajectory.open('w', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=self.rows[0].keys())
+            writer.writeheader()
+            writer.writerows(self.rows)
+        for i, frame in enumerate(self.video.decode.return_value):
+            frame.pts = 10500 + 200*i
+            frame.time_base = Fraction(1, 1000)
+
+        def run():
+            callbacks = dict(call.args for call in self.vis.register_key_callback.call_args_list)
+            animate = self.vis.register_animation_callback.call_args.args[0]
+            callbacks[32](self.vis)
+            seeks = self.video.seek.call_count
+            self.now += .49
+            animate(self.vis)
+            self.assertEqual(self.video.seek.call_count, seeks)
+            np.testing.assert_array_equal(self.imshow.call_args.args[1], np.rot90(self.images[2]))
+            camera = self.vis.add_geometry.call_args.args[0]
+            np.testing.assert_allclose(np.asarray(camera.points)[0], [2, 3, 4])
+            np.testing.assert_allclose(np.asarray(camera.points)[1], [2.006, 2.99, 4.015])
+            np.testing.assert_allclose(np.asarray(camera.colors)[0], viewer.ODOMETRY_COLOR)
+            callbacks[268](self.vis)
+            np.testing.assert_array_equal(self.imshow.call_args.args[1], np.rot90(self.images[0]))
+            callbacks[269](self.vis)
+            np.testing.assert_array_equal(self.imshow.call_args.args[1], np.rot90(self.images[2]))
+            seeks = self.video.seek.call_count
+            callbacks[ord('N')](self.vis)
+            self.assertEqual(self.video.seek.call_count, seeks)
+            callbacks[32](self.vis)
+            callbacks[268](self.vis)
+            callbacks[32](self.vis)
+            self.now += .19
+            animate(self.vis)
+            np.testing.assert_array_equal(self.imshow.call_args.args[1], np.rot90(self.images[0]))
+            self.now += .02
+            animate(self.vis)
+            np.testing.assert_array_equal(self.imshow.call_args.args[1], np.rot90(self.images[1]))
+
+        self.vis.run.side_effect = run
+        self.run_main('--show-video')
 
 
 if __name__ == '__main__':

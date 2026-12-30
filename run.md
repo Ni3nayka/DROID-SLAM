@@ -444,4 +444,17 @@ ros2 topic echo /droid_slam/pose
 .venv/bin/python view_localization.py \
   --trajectory outputs/droid_fixed_map_middle_full/trajectory.csv \
   --show-video
+
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/droid_continuous_fast_buffer512/trajectory.csv \
+  --show-video
+
+.venv/bin/python view_localization.py \
+  --trajectory outputs/droid_continuous_middle_full_v2/trajectory.csv \
+  --show-video
+
+алгоритм первоначальной локализации SIFT/PnP
+
 ```
+

@@ -18,14 +18,57 @@ class VideoSample:
     timestamp_source: str
     image: np.ndarray
     rotation: int
+    source_luma: np.ndarray | None = None
+    luma_source: str | None = None
+
+
+def normalized_source_luma(frame, displayed_bgr, rotation):
+    """Luminance in TV8 contrast units, before calibrated remap.
+
+    PyAV's decoded frame dimensions already describe the visible image.
+    Slice each row to that extent, excluding decoder allocation padding.
+    """
+    fmt = frame.format.name
+    component = frame.format.components[0]
+    bits = component.bits
+    color_range = int(frame.color_range)
+    if color_range == 0 and fmt.startswith("yuvj"):
+        color_range = 2  # JPEG pixel formats explicitly denote full range.
+    if (frame.format.is_planar and fmt.startswith("yuv") and component.is_luma
+            and component.plane == 0 and 8 <= bits <= 16 and color_range in (1, 2)):
+        plane = frame.planes[0]
+        dtype = np.dtype('uint8' if bits == 8 else ('>u2' if fmt.endswith('be') else '<u2'))
+        if (plane.width >= frame.width and plane.height >= frame.height
+                and plane.line_size >= frame.width * dtype.itemsize
+                and plane.line_size % dtype.itemsize == 0):
+            data = np.frombuffer(plane, dtype=dtype).reshape(plane.height, plane.line_size // dtype.itemsize)
+            y = data[:frame.height, :frame.width].astype(np.float32)
+            if color_range == 1:
+                factor = float(2 ** (bits - 8))
+                y = y / factor - 16.
+                source = f'native_y_tv{bits}'
+            else:
+                y *= 219. / (2 ** bits - 1)
+                source = f'native_y_full{bits}'
+            return np.ascontiguousarray(np.rot90(y, (rotation // 90) % 4)), source
+    # Explicit, approximate full-range BGR fallback. Decoding already used
+    # FFmpeg's color conversion. Prefer known matrix, BT.709 if unspecified.
+    matrix = int(frame.colorspace)
+    weights = (0.114, 0.587, 0.299) if matrix in (5, 6) else (0.0722, 0.7152, 0.2126)
+    source = 'bgr_bt601_full_fallback' if matrix in (5, 6) else 'bgr_bt709_full_fallback'
+    if matrix not in (1, 5, 6):
+        source += '_assumed_matrix'
+    luminance = cv2.transform(displayed_bgr.astype(np.float32), np.array(weights, dtype=np.float32)[None, :])
+    return luminance * (219. / 255.), source
 
 
 class VideoReader:
-    def __init__(self, path, rotation=None, allow_fps_fallback=False):
+    def __init__(self, path, rotation=None, allow_fps_fallback=False, include_source_luma=False):
         import av
         self.path = Path(path)
         self.rotation = rotation
         self.allow_fps_fallback = allow_fps_fallback
+        self.include_source_luma = include_source_luma
         self.container = av.open(str(path))
         if not self.container.streams.video:
             self.container.close()
@@ -89,7 +132,10 @@ class VideoReader:
                 self.metadata["decoded_frames"] = index + 1
                 self.metadata["display_rotation"] = rotation
                 self.metadata["display_size"] = [image.shape[1], image.shape[0]]
-                yield VideoSample(index, timestamp, frame.pts, str(frame.time_base), source, image, rotation)
+                luma, luma_source = (normalized_source_luma(frame, image, rotation)
+                                     if self.include_source_luma else (None, None))
+                yield VideoSample(index, timestamp, frame.pts, str(frame.time_base), source, image, rotation,
+                                  luma, luma_source)
         except av.error.FFmpegError as exc:
             raise RuntimeError(f"Video decoding failed after {self.metadata['decoded_frames']} frames: {exc}") from exc
         declared = self.metadata["declared_frames"]

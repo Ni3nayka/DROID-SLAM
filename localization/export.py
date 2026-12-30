@@ -22,7 +22,8 @@ def write_json(path, data):
 
 
 class ResultWriter:
-    def __init__(self, directory, metadata, scale=1.0):
+    def __init__(self, directory, metadata, scale=1.0, *, extra_fields=(),
+                 statuses=("localized", "relocalized", "lost")):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.metadata = metadata
@@ -32,10 +33,10 @@ class ResultWriter:
                              time_origin="first decoded video frame", interpolation=False)
         self.scale = scale
         self.stream = (self.directory / "trajectory.csv").open("w", newline="")
-        self.csv = csv.DictWriter(self.stream, fieldnames=FIELDS)
+        self.csv = csv.DictWriter(self.stream, fieldnames=FIELDS + list(extra_fields))
         self.csv.writeheader()
         self.started = time.perf_counter()
-        self.counts = {"localized": 0, "relocalized": 0, "lost": 0}
+        self.counts = dict.fromkeys(statuses, 0)
         self.errors = []
         self.inlier_counts = []
         self.lost_intervals = []
@@ -43,7 +44,7 @@ class ResultWriter:
         self.rows = 0
         write_json(self.directory / "metadata.json", self.metadata)
 
-    def append(self, sample, pose, status, reason):
+    def append(self, sample, pose, status, reason, *, extra=None):
         row = dict(frame_index=sample.index, timestamp_sec=f"{sample.timestamp:.9f}",
                    pts=sample.pts, time_base=sample.time_base, timestamp_source=sample.timestamp_source,
                    status=status, reason=reason, method="none", inliers=0, matches=0,
@@ -66,6 +67,8 @@ class ResultWriter:
         elif self.open_lost is not None:
             self.lost_intervals.append(self.open_lost)
             self.open_lost = None
+        if extra is not None:
+            row.update(extra)
         self.csv.writerow(row)
         self.stream.flush()
         self.counts[status] += 1
@@ -79,7 +82,7 @@ class ResultWriter:
         elapsed = time.perf_counter() - self.started
         report = {"completed": completed, "error": error, "processed_frames": self.rows,
                   "status_counts": self.counts,
-                  "localized_fraction": (self.rows - self.counts["lost"]) / self.rows if self.rows else 0,
+                  "localized_fraction": (self.counts.get("localized", 0) + self.counts.get("relocalized", 0)) / self.rows if self.rows else 0,
                   "lost_intervals": self.lost_intervals, "elapsed_seconds": elapsed,
                   "processing_fps": self.rows / elapsed if elapsed else 0,
                   "median_reprojection_error_px": float(np.median(self.errors)) if self.errors else None,
